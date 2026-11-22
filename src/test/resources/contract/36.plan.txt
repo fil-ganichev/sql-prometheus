@@ -1,0 +1,3 @@
+PROM_*_WHEN already compares "value" before the function.
+A WHERE predicate on "value" would filter the function result a second time.
+Remove that predicate, or filter an alias of the result.

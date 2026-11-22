@@ -26,8 +26,8 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                                     RelOptTable table,
                                     PrometheusTable prometheusTable,
                                     Map<String, String> labelFilters,
-                                    Long startMillis,
-                                    Long endMillis,
+                                    WindowBound startBound,
+                                    WindowBound endBound,
                                     String promFunction,
                                     String promWindow,
                                     List<String> promArgs,
@@ -38,9 +38,13 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                                     List<String> aggBy,
                                     List<String> innerScalars,
                                     List<String> scalars,
-                                    PrometheusCallShape shape) {
-        super(cluster, traitSet, table, prometheusTable, labelFilters, startMillis, endMillis,
-                promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape);
+                                    PrometheusCallShape shape,
+                                    boolean collapseLatest,
+                                    String stepOverride,
+                                    boolean dynamicSpan) {
+        super(cluster, traitSet, table, prometheusTable, labelFilters, startBound, endBound,
+                promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape,
+                collapseLatest, stepOverride, dynamicSpan);
     }
 
     public static PrometheusEnumerableScan create(PrometheusTableScan logical) {
@@ -50,8 +54,8 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 logical.getTable(),
                 logical.getPrometheusTable(),
                 logical.getLabelFilters(),
-                logical.getStartMillis(),
-                logical.getEndMillis(),
+                logical.getStartBound(),
+                logical.getEndBound(),
                 logical.getPromFunction(),
                 logical.getPromWindow(),
                 logical.getPromArgs(),
@@ -62,7 +66,10 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 logical.getAggBy(),
                 logical.getInnerScalars(),
                 logical.getScalars(),
-                logical.getShape());
+                logical.getShape(),
+                logical.isCollapseLatest(),
+                logical.getStepOverride(),
+                logical.dynamicSpan());
     }
 
     @Override
@@ -73,8 +80,8 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 getTable(),
                 getPrometheusTable(),
                 getLabelFilters(),
-                getStartMillis(),
-                getEndMillis(),
+                getStartBound(),
+                getEndBound(),
                 getPromFunction(),
                 getPromWindow(),
                 getPromArgs(),
@@ -85,7 +92,10 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 getAggBy(),
                 getInnerScalars(),
                 getScalars(),
-                getShape());
+                getShape(),
+                isCollapseLatest(),
+                getStepOverride(),
+                dynamicSpan());
     }
 
     @Override
@@ -103,6 +113,11 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 String.class,
                 Long.class,
                 Long.class,
+                String.class,
+                Long.class,
+                String.class,
+                Long.class,
+                boolean.class,
                 int.class,
                 String.class,
                 int.class,
@@ -117,7 +132,8 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 String.class,
                 String.class,
                 String.class,
-                String.class);
+                String.class,
+                boolean.class);
         return implementor.result(physType, Blocks.toBlock(Expressions.call(
                 query,
                 Expressions.constant(getPrometheusTable().baseUrl()),
@@ -126,8 +142,13 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 Expressions.constant(filterSpec()),
                 constantLong(getStartMillis()),
                 constantLong(getEndMillis()),
+                Expressions.constant(clock(getStartBound()), String.class),
+                constantLong(offset(getStartBound())),
+                Expressions.constant(clock(getEndBound()), String.class),
+                constantLong(offset(getEndBound())),
+                Expressions.constant(dynamicSpan(), boolean.class),
                 Expressions.constant(getPrometheusTable().options().maxRows(), int.class),
-                Expressions.constant(getPrometheusTable().options().step()),
+                Expressions.constant(step()),
                 Expressions.constant(getPrometheusTable().options().connectTimeoutSeconds(), int.class),
                 Expressions.constant(getPrometheusTable().options().queryTimeoutSeconds(), int.class),
                 Expressions.constant(getPromFunction(), String.class),
@@ -140,12 +161,21 @@ public class PrometheusEnumerableScan extends PrometheusTableScan implements Enu
                 Expressions.constant(innerScalarSpec(), String.class),
                 Expressions.constant(getAgg(), String.class),
                 Expressions.constant(aggBySpec(), String.class),
-                Expressions.constant(shapeSpec(), String.class))));
+                Expressions.constant(shapeSpec(), String.class),
+                Expressions.constant(isCollapseLatest(), boolean.class))));
     }
 
     private static org.apache.calcite.linq4j.tree.Expression constantLong(Long value) {
         return value == null
                 ? Expressions.constant(null, Long.class)
                 : Expressions.constant(value, Long.class);
+    }
+
+    private static String clock(WindowBound bound) {
+        return bound == null ? null : bound.clock();
+    }
+
+    private static Long offset(WindowBound bound) {
+        return bound == null || bound.clock() == null ? null : bound.offset();
     }
 }

@@ -1,0 +1,4 @@
+A Prometheus selector accepts label = 'literal' and label <> 'literal' combined with AND.
+LIKE and a comparison of two labels do not fit one selector.
+Run the function on every series and filter an alias of the result.
+To apply the filter before the function, replace a pattern with concrete equalities and combine those queries with UNION.

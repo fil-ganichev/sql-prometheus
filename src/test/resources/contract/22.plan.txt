@@ -1,0 +1,2 @@
+A label predicate on the joined metric is applied after the function, because the function runs on the other metric.
+Move the comparison onto the metric that the function reads.

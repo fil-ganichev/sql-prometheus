@@ -1,0 +1,2 @@
+One scan computes one PromQL expression, so each PROM_* call is its own query.
+To return several results from one statement, JOIN one scan per call on "timestamp". That is still one request per call.

@@ -38,6 +38,7 @@ public class PrometheusSchema extends AbstractSchema {
     private final Map<String, Integer> usage = new LinkedHashMap<>(16, 0.75f, true);
     private final ReentrantLock lock = new ReentrantLock();
     private int usedBytes;
+    private Set<String> prefixedNames;
     private final Map<String, Table> remoteTables = new AbstractMap<>() {
         @Override
         public Table get(Object key) {
@@ -49,12 +50,14 @@ public class PrometheusSchema extends AbstractSchema {
 
         @Override
         public Set<String> keySet() {
+            ensurePrefixed();
             resolveRequested();
             return presentNames();
         }
 
         @Override
         public Set<Entry<String, Table>> entrySet() {
+            ensurePrefixed();
             resolveRequested();
             Set<Entry<String, Table>> entries = new LinkedHashSet<>();
             for (String name : presentNames()) {
@@ -130,6 +133,51 @@ public class PrometheusSchema extends AbstractSchema {
         return remoteTables;
     }
 
+    private void ensurePrefixed() {
+        if (options.metricPrefixes().isEmpty() || cache == null) {
+            return;
+        }
+        lock.lock();
+        try {
+            if (prefixedReady()) {
+                return;
+            }
+        } finally {
+            lock.unlock();
+        }
+        Map<String, SeriesMetadata> loaded = PrometheusClient.metricsByPrefix(
+                baseUrl,
+                options.metricPrefixes(),
+                options.connectTimeoutSeconds(),
+                options.queryTimeoutSeconds());
+        lock.lock();
+        try {
+            if (prefixedReady()) {
+                return;
+            }
+            Set<String> names = new LinkedHashSet<>();
+            for (Map.Entry<String, SeriesMetadata> entry : loaded.entrySet()) {
+                remember(entry.getKey(), entry.getValue());
+                names.add(entry.getKey());
+            }
+            prefixedNames = names;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private boolean prefixedReady() {
+        if (prefixedNames == null) {
+            return false;
+        }
+        for (String name : prefixedNames) {
+            if (cache.getIfPresent(name) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void resolveRequested() {
         for (String name : List.copyOf(REQUESTED.get())) {
             cached(name);
@@ -164,23 +212,27 @@ public class PrometheusSchema extends AbstractSchema {
         } finally {
             lock.unlock();
         }
-        SeriesMetadata loaded = load(name);
+            SeriesMetadata loaded = load(name);
         lock.lock();
         try {
-            SeriesMetadata raced = cache.getIfPresent(name);
-            if (raced != null) {
-                usage.put(name, weight(name, raced));
-                return raced;
-            }
-            int bytes = weight(name, loaded);
-            cache.put(name, loaded);
-            usage.put(name, bytes);
-            usedBytes += bytes;
-            evictOverflow(name);
-            return loaded;
+            return remember(name, loaded);
         } finally {
             lock.unlock();
         }
+    }
+
+    private SeriesMetadata remember(String name, SeriesMetadata loaded) {
+        SeriesMetadata raced = cache.getIfPresent(name);
+        if (raced != null) {
+            usage.put(name, weight(name, raced));
+            return raced;
+        }
+        int bytes = weight(name, loaded);
+        cache.put(name, loaded);
+        usage.put(name, bytes);
+        usedBytes += bytes;
+        evictOverflow(name);
+        return loaded;
     }
 
     private void evictOverflow(String keep) {

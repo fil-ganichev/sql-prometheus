@@ -16,10 +16,14 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import org.lokrusta.sqlprometheus.exec.PrometheusOptions;
 import org.lokrusta.sqlprometheus.exec.PrometheusRowIterator;
 import org.lokrusta.sqlprometheus.rel.PrometheusTableScan;
+import org.lokrusta.sqlprometheus.rel.WindowBound;
+import org.lokrusta.sqlprometheus.sql.PrometheusSqlOperatorTable;
 
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
 
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -105,13 +109,45 @@ public class PrometheusTable extends AbstractTable implements ScannableTable, Tr
     @Override
     public Enumerable<Object[]> scan(DataContext root) {
         return query(baseUrl, metric, String.join(",", labelColumns), "", null, null,
+                null, null, null, null, false,
                 options.maxRows(), options.step(), options.connectTimeoutSeconds(), options.queryTimeoutSeconds(),
-                null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, false);
     }
 
     @Override
     public RelNode toRel(RelOptTable.ToRelContext context, RelOptTable relOptTable) {
         return PrometheusTableScan.create(context.getCluster(), relOptTable, this);
+    }
+
+    public static long[] resolveWindow(Long startMillis,
+                                       String startClock,
+                                       Long startOffset,
+                                       Long endMillis,
+                                       String endClock,
+                                       Long endOffset,
+                                       long now) {
+        long end = resolveEdge(endMillis, endClock, endOffset, now, true, 0);
+        long start = resolveEdge(startMillis, startClock, startOffset, now, false, end);
+        return new long[] {start, end};
+    }
+
+    public static Long constantSpanMillis(WindowBound start, WindowBound end) {
+        if (start == null) {
+            return DEFAULT_RANGE_MILLIS;
+        }
+        if (end == null) {
+            if (start.isClock() && WindowBound.NOW.equals(start.clock())) {
+                return Math.max(1L, -start.offset());
+            }
+            return null;
+        }
+        if (start.isClock() && start.clock().equals(end.clock())) {
+            return Math.max(1L, end.offset() - start.offset());
+        }
+        if (!start.isClock() && !end.isClock() && start.absolute() != null && end.absolute() != null) {
+            return Math.max(1L, end.absolute() - start.absolute());
+        }
+        return null;
     }
 
     public static Enumerable<Object[]> query(String baseUrl,
@@ -120,6 +156,11 @@ public class PrometheusTable extends AbstractTable implements ScannableTable, Tr
                                              String filters,
                                              Long startMillis,
                                              Long endMillis,
+                                             String startClock,
+                                             Long startOffset,
+                                             String endClock,
+                                             Long endOffset,
+                                             boolean dynamicSpan,
                                              int maxRows,
                                              String step,
                                              int connectTimeoutSeconds,
@@ -134,9 +175,14 @@ public class PrometheusTable extends AbstractTable implements ScannableTable, Tr
                                              String innerScalars,
                                              String agg,
                                              String aggBy,
-                                             String callShape) {
-        long end = endMillis != null ? endMillis : System.currentTimeMillis();
-        long start = startMillis != null ? startMillis : end - DEFAULT_RANGE_MILLIS;
+                                             String callShape,
+                                             boolean collapseLatest) {
+        long now = System.currentTimeMillis();
+        long end = resolveEdge(endMillis, endClock, endOffset, now, true, 0);
+        long start = resolveEdge(startMillis, startClock, startOffset, now, false, end);
+        String span = dynamicSpan ? PrometheusSqlOperatorTable.promqlSpan(Math.max(1L, end - start)) : null;
+        String range = span != null ? span : rateWindow;
+        String resolvedStep = span != null ? span : step;
         List<String> columns = labelColumns == null || labelColumns.isEmpty()
                 ? List.of()
                 : Arrays.asList(labelColumns.split(","));
@@ -146,9 +192,9 @@ public class PrometheusTable extends AbstractTable implements ScannableTable, Tr
             public Enumerator<Object[]> enumerator() {
                 PrometheusRowIterator rows = PrometheusRowIterator.query(
                         baseUrl, metric, columns, labelFilters, start, end, maxRows,
-                        step, connectTimeoutSeconds, queryTimeoutSeconds,
-                        promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, scalars, innerScalars, agg, aggBy,
-                        callShape);
+                        resolvedStep, connectTimeoutSeconds, queryTimeoutSeconds,
+                        promFunction, promWindow, promArgs, range, quantilePhi, quantileBy, scalars, innerScalars, agg, aggBy,
+                        callShape, collapseLatest);
                 return new Enumerator<>() {
                     private Object[] current;
 
@@ -179,15 +225,39 @@ public class PrometheusTable extends AbstractTable implements ScannableTable, Tr
         };
     }
 
+    private static long resolveEdge(Long absolute,
+                                    String clock,
+                                    Long offset,
+                                    long now,
+                                    boolean endSide,
+                                    long resolvedEnd) {
+        if (clock != null) {
+            long base = WindowBound.TODAY.equals(clock) ? startOfLocalDay(now) : now;
+            return base + (offset == null ? 0L : offset);
+        }
+        if (absolute != null) {
+            return absolute;
+        }
+        return endSide ? now : resolvedEnd - DEFAULT_RANGE_MILLIS;
+    }
+
+    private static long startOfLocalDay(long now) {
+        ZoneId zone = ZoneId.systemDefault();
+        return Instant.ofEpochMilli(now).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli();
+    }
+
     private static Map<String, String> decodeFilters(String filters) {
         Map<String, String> decoded = new LinkedHashMap<>();
         if (filters == null || filters.isEmpty()) {
             return decoded;
         }
         for (String entry : filters.split("\n")) {
-            int separator = entry.indexOf('=');
-            if (separator > 0) {
-                decoded.put(entry.substring(0, separator), entry.substring(separator + 1));
+            int equals = entry.indexOf('=');
+            int notEquals = entry.indexOf("!=");
+            if (notEquals >= 0 && equals == notEquals + 1) {
+                decoded.put(entry.substring(0, notEquals), "!=" + entry.substring(equals + 1));
+            } else if (equals > 0) {
+                decoded.put(entry.substring(0, equals), entry.substring(equals + 1));
             }
         }
         return decoded;

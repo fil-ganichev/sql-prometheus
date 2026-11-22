@@ -1,0 +1,3 @@
+The select list reads both the raw "value" column and a Prometheus function on the same scan.
+After the function is pushed, both columns would show the function result.
+Drop "value" from the select list, or read the raw samples in a separate query.

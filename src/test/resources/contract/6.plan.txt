@@ -1,0 +1,3 @@
+A Prometheus selector accepts label = 'literal' and label <> 'literal' combined with AND.
+OR of such comparisons is not one selector. Write one SELECT per alternative and combine them with UNION.
+An aggregate around the function, such as MAX, stays in your query.

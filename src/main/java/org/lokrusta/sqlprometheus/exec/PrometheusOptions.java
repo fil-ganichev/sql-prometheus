@@ -1,5 +1,8 @@
 package org.lokrusta.sqlprometheus.exec;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public record PrometheusOptions(int maxRows,
                                 String step,
                                 int connectTimeoutSeconds,
@@ -7,7 +10,8 @@ public record PrometheusOptions(int maxRows,
                                 int schemaCacheMaxBytes,
                                 int schemaCacheTtlSeconds,
                                 int planCacheMaxBytes,
-                                int planCacheTtlSeconds) {
+                                int planCacheTtlSeconds,
+                                List<String> metricPrefixes) {
     public static final String DEFAULT_STEP = "15s";
     public static final int DEFAULT_CONNECT_TIMEOUT_SECONDS = 10;
     public static final int DEFAULT_QUERY_TIMEOUT_SECONDS = 30;
@@ -25,7 +29,26 @@ public record PrometheusOptions(int maxRows,
                 DEFAULT_SCHEMA_CACHE_MAX_BYTES,
                 DEFAULT_SCHEMA_CACHE_TTL_SECONDS,
                 DEFAULT_PLAN_CACHE_MAX_BYTES,
-                DEFAULT_PLAN_CACHE_TTL_SECONDS);
+                DEFAULT_PLAN_CACHE_TTL_SECONDS,
+                List.of());
+    }
+
+    public static List<String> metricPrefixes(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("metricPrefixes must list at least one prefix");
+        }
+        List<String> prefixes = new ArrayList<>();
+        for (String part : trimmed.split(",")) {
+            String prefix = part.trim();
+            if (prefix.isEmpty()) {
+                throw new IllegalArgumentException("metricPrefixes contains an empty prefix");
+            }
+            if (!prefixes.contains(prefix)) {
+                prefixes.add(prefix);
+            }
+        }
+        return List.copyOf(prefixes);
     }
 
     public static int positiveInt(String name, String raw) {

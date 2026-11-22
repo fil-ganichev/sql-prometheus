@@ -1,0 +1,3 @@
+A JOIN of two query_range scans needs an equality on "timestamp".
+Without it, rows from different times multiply.
+Add that equality to the join condition.

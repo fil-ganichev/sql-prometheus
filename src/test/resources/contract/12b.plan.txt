@@ -1,0 +1,2 @@
+histogram_quantile does not return le as a column, and it does not return a label that is absent from GROUP BY.
+Drop that comparison. ORDER BY le only marks the histogram bucket.

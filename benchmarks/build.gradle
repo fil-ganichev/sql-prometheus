@@ -41,3 +41,17 @@ tasks.register('benchmark', JavaExec) {
             "-Dbenchmark.prometheusData=${prometheusData}"
     )
 }
+
+tasks.register('benchmarkThreads', JavaExec) {
+    group = 'benchmark'
+    description = 'Same comparison as benchmark, with six concurrent callers.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.lokrusta.sqlprometheus.benchmark.ConcurrentBenchmarkMain'
+    workingDir = rootProject.projectDir
+    jvmArgs(
+            '--add-opens=java.base/java.lang=ALL-UNNAMED',
+            '--add-opens=java.base/java.util=ALL-UNNAMED',
+            '--add-opens=java.base/java.nio=ALL-UNNAMED',
+            "-Dbenchmark.prometheusData=${prometheusData}"
+    )
+}

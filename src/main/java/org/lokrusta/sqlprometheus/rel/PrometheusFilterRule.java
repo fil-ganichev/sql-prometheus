@@ -51,8 +51,8 @@ public class PrometheusFilterRule extends RelRule<RelRule.Config> {
         PrometheusTableScan scan = call.rel(1);
         List<RexNode> conjuncts = RelOptUtil.conjunctions(filter.getCondition());
         Map<String, String> labels = new LinkedHashMap<>();
-        Long start = scan.getStartMillis();
-        Long end = scan.getEndMillis();
+        WindowBound start = scan.getStartBound();
+        WindowBound end = scan.getEndBound();
         String rateWindow = scan.getRateWindow();
         List<RexNode> remaining = new ArrayList<>();
         List<String> names = scan.getRowType().getFieldNames();
@@ -102,8 +102,13 @@ public class PrometheusFilterRule extends RelRule<RelRule.Config> {
             return false;
         }
         int index = refSide.ref.getIndex();
-        if (call.getKind() == SqlKind.EQUALS && index >= 2 && isChar(literalSide.literal)) {
-            labels.put(names.get(index), RexLiteral.stringValue(literalSide.literal));
+        if (index >= 2 && isChar(literalSide.literal)
+                && (call.getKind() == SqlKind.EQUALS || call.getKind() == SqlKind.NOT_EQUALS)) {
+            String value = RexLiteral.stringValue(literalSide.literal);
+            if (call.getKind() == SqlKind.NOT_EQUALS) {
+                value = "!=" + value;
+            }
+            labels.put(names.get(index), value);
             return true;
         }
         return false;
@@ -124,19 +129,95 @@ public class PrometheusFilterRule extends RelRule<RelRule.Config> {
         if (ref == null || ref.getIndex() != 0) {
             return null;
         }
-        Long value = epochMillis(other);
+        WindowBound value = boundValue(other);
         if (value == null) {
             return null;
         }
         String rateWindow = rateWindowOf(other);
         return switch (kind) {
             case EQUALS -> new TimeBound(value, value, rateWindow);
-            case GREATER_THAN -> new TimeBound(value + 1, null, rateWindow);
+            case GREATER_THAN -> new TimeBound(value.plus(1), null, rateWindow);
             case GREATER_THAN_OR_EQUAL -> new TimeBound(value, null, rateWindow);
-            case LESS_THAN -> new TimeBound(null, value - 1, rateWindow);
+            case LESS_THAN -> new TimeBound(null, value.plus(-1), rateWindow);
             case LESS_THAN_OR_EQUAL -> new TimeBound(null, value, rateWindow);
             default -> null;
         };
+    }
+
+    private static WindowBound boundValue(RexNode node) {
+        if (node instanceof RexLiteral literal) {
+            Long millis = literalMillis(literal);
+            return millis == null ? null : WindowBound.absolute(millis);
+        }
+        if (!(node instanceof RexCall call)) {
+            return null;
+        }
+        if (call.getKind() == SqlKind.CAST && !call.getOperands().isEmpty()) {
+            return boundValue(call.getOperands().get(0));
+        }
+        String name = call.getOperator().getName();
+        if (isInstant(name)) {
+            return WindowBound.clock(WindowBound.NOW, 0);
+        }
+        if ("CURRENT_DATE".equalsIgnoreCase(name)) {
+            return WindowBound.clock(WindowBound.TODAY, 0);
+        }
+        if ((call.getKind() == SqlKind.MINUS || call.getKind() == SqlKind.PLUS) && call.getOperands().size() == 2) {
+            return shifted(call);
+        }
+        return null;
+    }
+
+    private static WindowBound shifted(RexCall call) {
+        RexNode leftNode = call.getOperands().get(0);
+        RexNode rightNode = call.getOperands().get(1);
+        WindowBound left = boundValue(leftNode);
+        WindowBound right = boundValue(rightNode);
+        boolean minus = call.getKind() == SqlKind.MINUS;
+        if (left != null && left.isClock()) {
+            Long delta = shiftMillis(right, rightNode);
+            if (delta == null) {
+                return null;
+            }
+            return left.plus(minus ? -delta : delta);
+        }
+        if (!minus && right != null && right.isClock()) {
+            Long delta = shiftMillis(left, leftNode);
+            if (delta == null) {
+                return null;
+            }
+            return right.plus(delta);
+        }
+        if (left != null && right != null && !left.isClock() && !right.isClock()
+                && left.absolute() != null && right.absolute() != null) {
+            long value = minus ? left.absolute() - right.absolute() : left.absolute() + right.absolute();
+            return WindowBound.absolute(value);
+        }
+        return null;
+    }
+
+    private static Long shiftMillis(WindowBound bound, RexNode node) {
+        if (bound != null && !bound.isClock() && bound.absolute() != null) {
+            return bound.absolute();
+        }
+        return intervalMillis(node);
+    }
+
+    private static boolean isInstant(String name) {
+        return "NOW".equalsIgnoreCase(name)
+                || "CURRENT_TIMESTAMP".equalsIgnoreCase(name)
+                || "LOCALTIMESTAMP".equalsIgnoreCase(name)
+                || "SYSDATE".equalsIgnoreCase(name);
+    }
+
+    private static Long literalMillis(RexLiteral literal) {
+        if (isNumber(literal) || literal.getTypeName().getFamily() == SqlTypeFamily.INTERVAL_DAY_TIME) {
+            return longValue(literal);
+        }
+        if (SqlTypeName.DATETIME_TYPES.contains(literal.getTypeName())) {
+            return epochOf(literal.getValue2());
+        }
+        return null;
     }
 
     private static String rateWindowOf(RexNode node) {
@@ -201,39 +282,6 @@ public class PrometheusFilterRule extends RelRule<RelRule.Config> {
             return (duration / 1_000L) + "s";
         }
         return duration + "ms";
-    }
-
-    private static Long epochMillis(RexNode node) {
-        if (node instanceof RexLiteral literal) {
-            if (isNumber(literal) || literal.getTypeName().getFamily() == SqlTypeFamily.INTERVAL_DAY_TIME) {
-                return longValue(literal);
-            }
-            if (SqlTypeName.DATETIME_TYPES.contains(literal.getTypeName())) {
-                return epochOf(literal.getValue2());
-            }
-            return null;
-        }
-        if (!(node instanceof RexCall call)) {
-            return null;
-        }
-        if (call.getKind() == SqlKind.CAST && !call.getOperands().isEmpty()) {
-            return epochMillis(call.getOperands().get(0));
-        }
-        String name = call.getOperator().getName();
-        if ("NOW".equalsIgnoreCase(name)
-                || "CURRENT_TIMESTAMP".equalsIgnoreCase(name)
-                || "LOCALTIMESTAMP".equalsIgnoreCase(name)) {
-            return System.currentTimeMillis();
-        }
-        if ((call.getKind() == SqlKind.MINUS || call.getKind() == SqlKind.PLUS) && call.getOperands().size() == 2) {
-            Long base = epochMillis(call.getOperands().get(0));
-            Long shift = epochMillis(call.getOperands().get(1));
-            if (base == null || shift == null) {
-                return null;
-            }
-            return call.getKind() == SqlKind.MINUS ? base - shift : base + shift;
-        }
-        return null;
     }
 
     private static Long epochOf(Object value) {
@@ -315,11 +363,11 @@ public class PrometheusFilterRule extends RelRule<RelRule.Config> {
     }
 
     private static final class TimeBound {
-        private final Long start;
-        private final Long end;
+        private final WindowBound start;
+        private final WindowBound end;
         private final String rateWindow;
 
-        private TimeBound(Long start, Long end, String rateWindow) {
+        private TimeBound(WindowBound start, WindowBound end, String rateWindow) {
             this.start = start;
             this.end = end;
             this.rateWindow = rateWindow;

@@ -20,8 +20,8 @@ import java.util.Map;
 public class PrometheusTableScan extends TableScan {
     private final PrometheusTable prometheusTable;
     private final Map<String, String> labelFilters;
-    private final Long startMillis;
-    private final Long endMillis;
+    private final WindowBound startBound;
+    private final WindowBound endBound;
     private final String promFunction;
     private final String promWindow;
     private final List<String> promArgs;
@@ -33,14 +33,17 @@ public class PrometheusTableScan extends TableScan {
     private final List<String> innerScalars;
     private final List<String> scalars;
     private final PrometheusCallShape shape;
+    private final boolean collapseLatest;
+    private final String stepOverride;
+    private final boolean dynamicSpan;
 
     public PrometheusTableScan(RelOptCluster cluster,
                                RelTraitSet traitSet,
                                RelOptTable table,
                                PrometheusTable prometheusTable,
                                Map<String, String> labelFilters,
-                               Long startMillis,
-                               Long endMillis,
+                               WindowBound startBound,
+                               WindowBound endBound,
                                String promFunction,
                                String promWindow,
                                List<String> promArgs,
@@ -51,12 +54,15 @@ public class PrometheusTableScan extends TableScan {
                                List<String> aggBy,
                                List<String> innerScalars,
                                List<String> scalars,
-                               PrometheusCallShape shape) {
+                               PrometheusCallShape shape,
+                               boolean collapseLatest,
+                               String stepOverride,
+                               boolean dynamicSpan) {
         super(cluster, traitSet, ImmutableList.of(), table);
         this.prometheusTable = prometheusTable;
         this.labelFilters = Map.copyOf(labelFilters);
-        this.startMillis = startMillis;
-        this.endMillis = endMillis;
+        this.startBound = startBound;
+        this.endBound = endBound;
         this.promFunction = promFunction;
         this.promWindow = promWindow;
         this.promArgs = promArgs == null ? List.of() : List.copyOf(promArgs);
@@ -68,6 +74,9 @@ public class PrometheusTableScan extends TableScan {
         this.innerScalars = innerScalars == null ? List.of() : List.copyOf(innerScalars);
         this.scalars = scalars == null ? List.of() : List.copyOf(scalars);
         this.shape = shape == null ? PrometheusCallShape.EMPTY : shape;
+        this.collapseLatest = collapseLatest;
+        this.stepOverride = stepOverride;
+        this.dynamicSpan = dynamicSpan;
     }
 
     public static PrometheusTableScan create(RelOptCluster cluster,
@@ -91,7 +100,10 @@ public class PrometheusTableScan extends TableScan {
                 List.of(),
                 List.of(),
                 List.of(),
-                PrometheusCallShape.EMPTY);
+                PrometheusCallShape.EMPTY,
+                false,
+                null,
+                false);
     }
 
     public PrometheusTable getPrometheusTable() {
@@ -102,12 +114,36 @@ public class PrometheusTableScan extends TableScan {
         return labelFilters;
     }
 
+    public WindowBound getStartBound() {
+        return startBound;
+    }
+
+    public WindowBound getEndBound() {
+        return endBound;
+    }
+
+    public boolean hasTimeBound() {
+        return startBound != null || endBound != null;
+    }
+
+    public boolean dynamicSpan() {
+        return dynamicSpan;
+    }
+
     public Long getStartMillis() {
-        return startMillis;
+        return startBound == null ? null : startBound.absolute();
     }
 
     public Long getEndMillis() {
-        return endMillis;
+        return endBound == null ? null : endBound.absolute();
+    }
+
+    private static Object explain(WindowBound bound) {
+        if (bound == null) {
+            return null;
+        }
+        String clock = bound.explain();
+        return clock != null ? clock : bound.absolute();
     }
 
     public String getPromFunction() {
@@ -178,10 +214,22 @@ public class PrometheusTableScan extends TableScan {
         return shape.spec();
     }
 
-    public PrometheusTableScan withFilters(Map<String, String> labelFilters, Long startMillis, Long endMillis) {
+    public boolean isCollapseLatest() {
+        return collapseLatest;
+    }
+
+    public String step() {
+        return stepOverride != null ? stepOverride : prometheusTable.options().step();
+    }
+
+    public String getStepOverride() {
+        return stepOverride;
+    }
+
+    public PrometheusTableScan withFilters(Map<String, String> labelFilters, WindowBound startBound, WindowBound endBound) {
         Map<String, String> merged = new LinkedHashMap<>(this.labelFilters);
         merged.putAll(labelFilters);
-        return rebuild(getTraitSet(), merged, startMillis, endMillis, promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape);
+        return rebuild(getTraitSet(), merged, startBound, endBound, promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape, collapseLatest, stepOverride, dynamicSpan);
     }
 
     public PrometheusTableScan withFunction(String promFunction, String promWindow) {
@@ -214,16 +262,26 @@ public class PrometheusTableScan extends TableScan {
         String aggregation = agg != null ? agg : this.agg;
         List<String> by = agg != null ? (aggBy == null ? List.of() : aggBy) : this.aggBy;
         PrometheusCallShape nextShape = shape == null || shape.isEmpty() ? this.shape : shape;
-        return rebuild(getTraitSet(), labelFilters, startMillis, endMillis, function, window, args, rateWindow, quantilePhi, quantileBy, aggregation, by, mergedInner, merged, nextShape);
+        return rebuild(getTraitSet(), labelFilters, startBound, endBound, function, window, args, rateWindow, quantilePhi, quantileBy, aggregation, by, mergedInner, merged, nextShape, collapseLatest, stepOverride, dynamicSpan);
     }
 
     public PrometheusTableScan withRateWindow(String rateWindow) {
-        return rebuild(getTraitSet(), labelFilters, startMillis, endMillis, promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape);
+        return rebuild(getTraitSet(), labelFilters, startBound, endBound, promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape, collapseLatest, stepOverride, dynamicSpan);
     }
 
     public PrometheusTableScan withQuantile(String quantilePhi, List<String> quantileBy, String rateWindow) {
-        String window = rateWindow != null ? rateWindow : this.rateWindow;
-        return rebuild(getTraitSet(), labelFilters, startMillis, endMillis, promFunction, promWindow, promArgs, window, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape);
+        return withQuantile(quantilePhi, quantileBy, rateWindow, false, null, false);
+    }
+
+    public PrometheusTableScan withQuantile(String quantilePhi,
+                                            List<String> quantileBy,
+                                            String rateWindow,
+                                            boolean collapseLatest,
+                                            String stepOverride,
+                                            boolean dynamicSpan) {
+        String window = dynamicSpan ? null : (rateWindow != null ? rateWindow : this.rateWindow);
+        String step = dynamicSpan ? null : stepOverride;
+        return rebuild(getTraitSet(), labelFilters, startBound, endBound, promFunction, promWindow, promArgs, window, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape, collapseLatest, step, dynamicSpan);
     }
 
     public String filterSpec() {
@@ -232,20 +290,25 @@ public class PrometheusTableScan extends TableScan {
             if (builder.length() > 0) {
                 builder.append('\n');
             }
-            builder.append(entry.getKey()).append('=').append(entry.getValue());
+            String stored = entry.getValue();
+            if (stored.startsWith("!=")) {
+                builder.append(entry.getKey()).append("!=").append(stored.substring(2));
+            } else {
+                builder.append(entry.getKey()).append('=').append(stored);
+            }
         }
         return builder.toString();
     }
 
     @Override
     public RelNode copy(RelTraitSet traitSet, List<RelNode> inputs) {
-        return rebuild(traitSet, labelFilters, startMillis, endMillis, promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape);
+        return rebuild(traitSet, labelFilters, startBound, endBound, promFunction, promWindow, promArgs, rateWindow, quantilePhi, quantileBy, agg, aggBy, innerScalars, scalars, shape, collapseLatest, stepOverride, dynamicSpan);
     }
 
     private PrometheusTableScan rebuild(RelTraitSet traitSet,
                                         Map<String, String> labelFilters,
-                                        Long startMillis,
-                                        Long endMillis,
+                                        WindowBound startBound,
+                                        WindowBound endBound,
                                         String promFunction,
                                         String promWindow,
                                         List<String> promArgs,
@@ -256,15 +319,18 @@ public class PrometheusTableScan extends TableScan {
                                         List<String> aggBy,
                                         List<String> innerScalars,
                                         List<String> scalars,
-                                        PrometheusCallShape shape) {
+                                        PrometheusCallShape shape,
+                                        boolean collapseLatest,
+                                        String stepOverride,
+                                        boolean dynamicSpan) {
         return new PrometheusTableScan(
                 getCluster(),
                 traitSet,
                 getTable(),
                 prometheusTable,
                 labelFilters,
-                startMillis,
-                endMillis,
+                startBound,
+                endBound,
                 promFunction,
                 promWindow,
                 promArgs,
@@ -275,20 +341,26 @@ public class PrometheusTableScan extends TableScan {
                 aggBy,
                 innerScalars,
                 scalars,
-                shape);
+                shape,
+                collapseLatest,
+                stepOverride,
+                dynamicSpan);
     }
 
     @Override
     public RelWriter explainTerms(RelWriter pw) {
         return super.explainTerms(pw)
                 .itemIf("filters", labelFilters, !labelFilters.isEmpty())
-                .itemIf("start", startMillis, startMillis != null)
-                .itemIf("end", endMillis, endMillis != null)
+                .itemIf("defaultRange", "last 15m", startBound == null && endBound == null)
+                .itemIf("start", explain(startBound), startBound != null)
+                .itemIf("end", explain(endBound), endBound != null)
                 .itemIf("function", promFunction, promFunction != null)
                 .itemIf("window", promWindow, promWindow != null)
                 .itemIf("args", promArgSpec(), !promArgs.isEmpty())
                 .itemIf("range", rateWindow, rateWindow != null)
                 .itemIf("quantile", quantilePhi, quantilePhi != null)
+                .itemIf("collapse", collapseLatest, collapseLatest)
+                .itemIf("step", stepOverride, stepOverride != null)
                 .itemIf("sumBy", quantileBySpec(), quantilePhi != null)
                 .itemIf("inner", innerScalarSpec(), !innerScalars.isEmpty())
                 .itemIf("agg", agg, agg != null)

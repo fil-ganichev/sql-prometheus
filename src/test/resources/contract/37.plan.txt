@@ -1,0 +1,2 @@
+A Prometheus aggregate cannot wrap another Prometheus aggregate.
+Use one aggregate. A range function may sit under it.

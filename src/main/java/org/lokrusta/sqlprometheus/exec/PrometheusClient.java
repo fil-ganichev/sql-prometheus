@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,7 +64,9 @@ public final class PrometheusClient {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                throw new IllegalStateException("Prometheus HTTP " + response.statusCode() + ": " + response.body());
+                String function = promFunction == null || promFunction.isEmpty() ? "" : " (" + promFunction + ")";
+                throw new IllegalStateException(
+                        "Prometheus HTTP " + response.statusCode() + ": " + response.body() + function);
             }
             return response.body();
         } catch (InterruptedException e) {
@@ -120,6 +123,96 @@ public final class PrometheusClient {
         }
     }
 
+    public static Map<String, SeriesMetadata> metricsByPrefix(String baseUrl,
+                                                              List<String> prefixes,
+                                                              int connectTimeoutSeconds,
+                                                              int queryTimeoutSeconds) {
+        String selector = "{__name__=~\"" + prefixRegex(prefixes) + "\"}";
+        String url = stripSlash(baseUrl) + "/api/v1/series?match%5B%5D=" + encode(selector);
+        try {
+            HttpResponse<String> response = client(connectTimeoutSeconds).send(
+                    HttpRequest.newBuilder(URI.create(url))
+                            .timeout(Duration.ofSeconds(queryTimeoutSeconds))
+                            .GET()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("Prometheus HTTP " + response.statusCode() + ": " + response.body());
+            }
+            JsonNode root = JSON.readTree(response.body());
+            if (!"success".equals(root.path("status").asText())) {
+                throw new IllegalStateException("Prometheus series failed: " + response.body());
+            }
+            JsonNode data = root.path("data");
+            Map<String, Set<String>> labels = new LinkedHashMap<>();
+            if (data.isArray()) {
+                for (JsonNode series : data) {
+                    String metric = series.path("__name__").asText("");
+                    if (!matchesPrefix(metric, prefixes)) {
+                        continue;
+                    }
+                    Set<String> names = labels.computeIfAbsent(metric, ignored -> new LinkedHashSet<>());
+                    series.fieldNames().forEachRemaining(name -> {
+                        if (!"__name__".equals(name)) {
+                            names.add(name);
+                        }
+                    });
+                }
+            }
+            Map<String, SeriesMetadata> metrics = new LinkedHashMap<>();
+            for (Map.Entry<String, Set<String>> entry : labels.entrySet()) {
+                List<String> sorted = new ArrayList<>(entry.getValue());
+                Collections.sort(sorted);
+                metrics.put(entry.getKey(), new SeriesMetadata(true, sorted));
+            }
+            return metrics;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Prometheus series interrupted", e);
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Prometheus series failed: " + url, e);
+        }
+    }
+
+    private static String prefixRegex(List<String> prefixes) {
+        return prefixes.stream()
+                .map(prefix -> "^" + promqlRegexLiteral(prefix) + ".*")
+                .collect(Collectors.joining("|"));
+    }
+
+    /**
+     * The selector is a PromQL string, and Prometheus then compiles that string as RE2.
+     * RE2 does not accept {@code \Q...\E}. A metacharacter is written as {@code \\.} so the
+     * PromQL string yields {@code \.} for RE2.
+     */
+    private static String promqlRegexLiteral(String prefix) {
+        StringBuilder literal = new StringBuilder(prefix.length());
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = prefix.charAt(i);
+            if (c == '\\') {
+                literal.append("\\\\\\\\");
+            } else if (c == '"') {
+                literal.append("\\\"");
+            } else if (".+*?()|[]{}^$".indexOf(c) >= 0) {
+                literal.append("\\\\").append(c);
+            } else {
+                literal.append(c);
+            }
+        }
+        return literal.toString();
+    }
+
+    private static boolean matchesPrefix(String metric, List<String> prefixes) {
+        for (String prefix : prefixes) {
+            if (metric.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String selector(String metric,
                                    Map<String, String> labelFilters,
                                    String promFunction,
@@ -138,7 +231,7 @@ public final class PrometheusClient {
         String series = metric;
         if (labelFilters != null && !labelFilters.isEmpty()) {
             String labels = labelFilters.entrySet().stream()
-                    .map(entry -> entry.getKey() + "=\"" + escape(entry.getValue()) + "\"")
+                    .map(entry -> labelMatcher(entry.getKey(), entry.getValue()))
                     .collect(Collectors.joining(","));
             series = metric + "{" + labels + "}";
         }
@@ -213,6 +306,13 @@ public final class PrometheusClient {
             return token.substring(2) + "(" + core + ")";
         }
         throw new IllegalStateException("Prometheus call shape is invalid");
+    }
+
+    static String labelMatcher(String name, String stored) {
+        if (stored != null && stored.startsWith("!=")) {
+            return name + "!=\"" + escape(stored.substring(2)) + "\"";
+        }
+        return name + "=\"" + escape(stored) + "\"";
     }
 
     private static String applyAggregate(String core, String agg, String aggBy) {

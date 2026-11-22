@@ -1,0 +1,2 @@
+One scan computes one PERCENTILE_CONT.
+Put a second percentile in a separate query, or JOIN two such queries on "timestamp".

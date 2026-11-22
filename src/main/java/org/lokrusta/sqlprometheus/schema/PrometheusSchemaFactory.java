@@ -27,7 +27,10 @@ public class PrometheusSchemaFactory implements SchemaFactory {
                 positive("schemaCacheMaxBytes", operand.get("schemaCacheMaxBytes"), defaults.schemaCacheMaxBytes()),
                 positive("schemaCacheTtlSeconds", operand.get("schemaCacheTtlSeconds"), defaults.schemaCacheTtlSeconds()),
                 nonNegative("planCacheMaxBytes", operand.get("planCacheMaxBytes"), defaults.planCacheMaxBytes()),
-                positive("planCacheTtlSeconds", operand.get("planCacheTtlSeconds"), defaults.planCacheTtlSeconds()));
+                positive("planCacheTtlSeconds", operand.get("planCacheTtlSeconds"), defaults.planCacheTtlSeconds()),
+                operand.get("metricPrefixes") == null
+                        ? defaults.metricPrefixes()
+                        : PrometheusOptions.metricPrefixes(operand.get("metricPrefixes").toString()));
     }
 
     private static int positive(String name, Object raw, int fallback) {

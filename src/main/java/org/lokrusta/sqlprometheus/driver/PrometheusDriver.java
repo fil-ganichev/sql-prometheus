@@ -10,6 +10,8 @@ import org.lokrusta.sqlprometheus.exec.PrometheusOptions;
 import org.lokrusta.sqlprometheus.plan.PlanCachingConnection;
 import org.lokrusta.sqlprometheus.plan.PrometheusPrograms;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -100,6 +102,7 @@ public class PrometheusDriver extends org.apache.calcite.jdbc.Driver {
         Integer schemaCacheTtlSeconds = null;
         Integer planCacheMaxBytes = null;
         Integer planCacheTtlSeconds = null;
+        List<String> metricPrefixes = null;
         Set<String> seen = new HashSet<>();
         if (!queryString.isEmpty()) {
             for (String part : queryString.split("&")) {
@@ -125,6 +128,8 @@ public class PrometheusDriver extends org.apache.calcite.jdbc.Driver {
                         case "schemaCacheTtlSeconds" -> schemaCacheTtlSeconds = PrometheusOptions.positiveInt(name, value);
                         case "planCacheMaxBytes" -> planCacheMaxBytes = PrometheusOptions.nonNegativeInt(name, value);
                         case "planCacheTtlSeconds" -> planCacheTtlSeconds = PrometheusOptions.positiveInt(name, value);
+                        case "metricPrefixes" -> metricPrefixes = PrometheusOptions.metricPrefixes(
+                                URLDecoder.decode(value, StandardCharsets.UTF_8));
                         default -> throw new SQLException("Unknown parameter " + name);
                     }
                 } catch (IllegalArgumentException e) {
@@ -141,7 +146,8 @@ public class PrometheusDriver extends org.apache.calcite.jdbc.Driver {
                 schemaCacheMaxBytes == null ? defaults.schemaCacheMaxBytes() : schemaCacheMaxBytes,
                 schemaCacheTtlSeconds == null ? defaults.schemaCacheTtlSeconds() : schemaCacheTtlSeconds,
                 planCacheMaxBytes == null ? defaults.planCacheMaxBytes() : planCacheMaxBytes,
-                planCacheTtlSeconds == null ? defaults.planCacheTtlSeconds() : planCacheTtlSeconds);
+                planCacheTtlSeconds == null ? defaults.planCacheTtlSeconds() : planCacheTtlSeconds,
+                metricPrefixes == null ? defaults.metricPrefixes() : metricPrefixes);
     }
 
     private static String model(String baseUrl, PrometheusOptions options) {
@@ -157,7 +163,19 @@ public class PrometheusDriver extends org.apache.calcite.jdbc.Driver {
                 + ",\"schemaCacheTtlSeconds\":" + options.schemaCacheTtlSeconds()
                 + ",\"planCacheMaxBytes\":" + options.planCacheMaxBytes()
                 + ",\"planCacheTtlSeconds\":" + options.planCacheTtlSeconds()
+                + metricPrefixesOperand(options)
                 + "}}]}";
+    }
+
+    private static String metricPrefixesOperand(PrometheusOptions options) {
+        if (options.metricPrefixes().isEmpty()) {
+            return "";
+        }
+        return ",\"metricPrefixes\":\"" + jsonString(String.join(",", options.metricPrefixes())) + "\"";
+    }
+
+    private static String jsonString(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     private record Target(String baseUrl, PrometheusOptions options) {

@@ -1,0 +1,3 @@
+SUM, AVG, MIN, MAX and COUNT over PROM_SUM, PROM_MIN, PROM_MAX, PROM_AVG or PROM_COUNT fold series that Prometheus has already folded.
+To fold time, put a range function such as PROM_RATE under the SQL aggregate.
+To fold series, keep the PROM_ aggregate and drop the SQL aggregate.

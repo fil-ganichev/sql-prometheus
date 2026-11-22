@@ -1,0 +1,2 @@
+PERCENTILE_CONT accepts one FLOOR("timestamp" TO unit) in GROUP BY.
+The unit must be SECOND, MINUTE, HOUR, DAY or WEEK. MONTH, QUARTER and YEAR are not a fixed PromQL duration.

@@ -1,0 +1,3 @@
+One comparison of "value" with a number belongs in PROM_*_WHEN.
+OR, two comparisons, or a function of "value" cannot be applied before the function.
+Keep a single comparison in PROM_*_WHEN, or run the function on every series and filter an alias.

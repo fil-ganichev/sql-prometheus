@@ -4,7 +4,7 @@ else
 GRADLE = ./gradlew
 endif
 
-.PHONY: demo-up demo-down benchmark
+.PHONY: demo-up demo-down benchmark benchmark-threads
 
 demo-up:
 	@echo "Starting local demo environment (App, Prometheus, Grafana)..."
@@ -20,3 +20,10 @@ benchmark:
 	py -3 benchmarks/require_tsdb.py
 	docker compose -f demo/docker-compose.yml up -d prometheus
 	$(GRADLE) :benchmarks:benchmark
+
+benchmark-threads:
+	@echo "Stopping the demo so one Prometheus process can open the TSDB..."
+	docker compose -f demo/docker-compose.yml stop
+	py -3 benchmarks/require_tsdb.py
+	docker compose -f demo/docker-compose.yml up -d prometheus
+	$(GRADLE) :benchmarks:benchmarkThreads
